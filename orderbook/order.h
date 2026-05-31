@@ -18,8 +18,8 @@ struct Order {
     types::ClientOrderId client_order_id;
     types::Price         price;
     types::TimeStamp     timestamp;
-    Order* next;
-    Order* prev;
+    Order* next = nullptr;
+    Order* prev = nullptr;
 
     // --- 4-BYTE BOUNDARIES ---
     types::Quantity      quantity;
