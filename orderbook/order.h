@@ -13,24 +13,25 @@ enum class OrderStatus : uint8_t {
 };
 
 struct Order {
+    // --- 8-BYTE BOUNDARIES ---
     types::OrderId       order_id;
-
     types::ClientOrderId client_order_id;
-    types::FirmId        firm_id;
-
-    types::Side          side;
-    types::OrderType     order_type;
     types::Price         price;
-    types::Quantity      quantity;
-    types::Quantity      remaining_qty;
-    types::TimeInForce   time_in_force;
-    types::AloInst       alo_inst;
-
     types::TimeStamp     timestamp;
-    OrderStatus          status;
-
     Order* next;
     Order* prev;
+
+    // --- 4-BYTE BOUNDARIES ---
+    types::Quantity      quantity;
+    types::Quantity      remaining_qty;
+    types::FirmId        firm_id;
+
+    // --- 1-BYTE BOUNDARIES ---
+    types::Side          side;
+    types::OrderType     order_type;
+    types::TimeInForce   time_in_force;
+    types::AloInst       alo_inst;
+    OrderStatus          status;
 };
 
 
