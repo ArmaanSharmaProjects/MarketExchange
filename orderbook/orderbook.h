@@ -44,24 +44,30 @@ struct OrderBook {
 };
 
 struct MarketExchange {
-    std::unordered_map<types::InstrumentId, OrderBook> orderbooks;
+    std::unordered_map<types::InstrumentId, OrderBook*> orderbooks;
 
     OrderBook* getOrderBook(types::InstrumentId id)
     {
         auto it = orderbooks.find(id);
-        return it != orderbooks.end() ? &it->second : nullptr;
- 
-
+        return it != orderbooks.end() ? it->second : nullptr;
     }
 
     // added the below method cause idk if we are going to pre fill the orderbooks with tickers or not
 
     OrderBook& getOrCreateOrderBook(types::InstrumentId id)
     {
-        auto res = orderbooks.emplace(id, OrderBook{});
-        if (res.second) res.first->second.instrument_id = id;        
-        return res.first->second;
+        auto res = orderbooks.emplace(id, new OrderBook{});
+        if (res.second) res.first->second->instrument_id = id;        
+        return *(res.first->second);
         
+    }
+
+    // exchange destructor
+    ~MarketExchange() 
+    {
+        for (auto& pair : orderbooks) {
+            delete pair.second; 
+        }
     }
 };
 
