@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <types/types.h>
 
@@ -32,4 +33,31 @@ struct Order {
     Order* prev;
 };
 
-} 
+
+static constexpr uint32_t max_orders = 8192;
+
+struct OrderPool {
+    std::array<Order,  max_orders> orders;
+    std::array<Order*, max_orders> free_stack;
+    uint32_t free_top = 0;
+
+    OrderPool()
+    {
+        for (uint32_t i = 0; i < max_orders; ++i)
+            free_stack[i] = &orders[i];
+        free_top = max_orders;
+    }
+
+    Order* alloc()
+    {
+        if (free_top == 0) return nullptr;
+        return free_stack[--free_top];
+    }
+
+    void release(Order* o)
+    {
+        free_stack[free_top++] = o;
+    }
+};
+
+}

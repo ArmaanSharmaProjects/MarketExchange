@@ -40,6 +40,7 @@ struct OrderBook {
     types::Price        last_traded_price; //added this so we don't have to look for last traded price in the array
     PriceLevelIndex     bids;
     PriceLevelIndex     asks;
+    OrderPool           order_pool;
 };
 
 struct MarketExchange {
