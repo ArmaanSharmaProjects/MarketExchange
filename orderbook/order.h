@@ -52,7 +52,11 @@ struct OrderPool {
     Order* alloc()
     {
         if (free_top == 0) return nullptr;
-        return free_stack[--free_top];
+        Order* o = free_stack[--free_top];
+        // Scrub memory clean to avoid messing up list
+        o->next = nullptr;
+        o->prev = nullptr;
+        return o;
     }
 
     void release(Order* o)
