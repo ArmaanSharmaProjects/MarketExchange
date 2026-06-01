@@ -42,8 +42,8 @@ private:
     void removeFromBook(orderbook::OrderBook& book, orderbook::Order* order);
     void removeFromSide(orderbook::PriceLevelIndex& side, orderbook::Order* order);
 
-    orderbook::Order* allocOrder();
-    void              freeOrder(orderbook::Order* order);
+    // orderbook::Order* allocOrder();
+    // void              freeOrder(orderbook::Order* order);
 
     orderbook::MarketExchange& exchange_;
 
@@ -60,9 +60,7 @@ private:
     std::unordered_map<types::OrderId, orderbook::Order*> order_map_;
     std::unordered_map<uint64_t, types::OrderId>          client_order_map_;
 
-    orderbook::Order* free_list_{ nullptr };
-
-    
+    // orderbook::Order* free_list_{ nullptr };
 
 };
 
