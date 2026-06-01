@@ -2,6 +2,9 @@
 #include <unordered_map>
 #include <types/messages.h>
 #include <orderbook/orderbook.h>
+#include <types/spsc_queue.h>
+#include <variant>
+#include <types/itch.h>
 
 namespace matching_engine {
 
