@@ -30,7 +30,8 @@ namespace matching_engine {
 
 class MatchingEngine {
 public:
-    explicit MatchingEngine(orderbook::MarketExchange& exchange);
+    // updated to take input of queues
+    explicit MatchingEngine(orderbook::MarketExchange& exchange, InboundQueue& inbound_q, OuchQueue& ouch_q, ItchQueue&itch_q);
 
     void processNewOrder   (const network::inbound::NewOrder&    msg);
     void processCancelOrder(const network::inbound::CancelOrder& msg);
