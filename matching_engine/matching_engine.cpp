@@ -117,7 +117,7 @@ namespace matching_engine {
                     taker_exec.liquidity_indicator = types::LiquidityInd::TAKER;
                     sendOuchMessage(taker_exec);
 
-                    // 3. Send ITCH Executed (Public Tape sees the resting order get hit)
+                    // Send ITCH Executed (Public Tape sees the resting order get hit)
                     network::itch::OrderExecutedMessage itch_exec;
                     itch_exec.order_reference_number = resting_order->order_id;
                     itch_exec.executed_shares = fill_qty;
@@ -165,6 +165,75 @@ namespace matching_engine {
 
         // Sell side matching
         else {
+            // Main while loop, check if remaining quantity and if order is still aggressive
+            while (remaining_qty > 0 && book->bids.best_idx < orderbook::max_price_level){
+                types::Price best_bid_price = book->bids.indexToPrice(book->bids.best_idx);
+
+                if (best_bid_price < msg.price) break; // no more quantity to fill at a desirable price
+
+                // is aggressive
+                orderbook::PriceLevel& level = book->bids.levels[book->bids.best_idx];
+                orderbook::Order* resting_order = level.head;
+
+                while (resting_order != nullptr && remaining_qty > 0){
+                    types::Quantity fill_qty = std::min(remaining_qty, resting_order->remaining_qty);
+                    types::MatchId match_id = ++next_match_id_;
+
+                    remaining_qty -= fill_qty;
+                    resting_order->remaining_qty -= fill_qty;
+                    level.total_qty -= fill_qty;
+
+                    // Send OUCH Executed to Maker (Resting Firm)
+                    network::outbound::OrderExecuted maker_exec;
+                    maker_exec.order_id = resting_order->order_id;
+                    maker_exec.match_id = match_id;
+                    maker_exec.price = best_bid_price;
+                    maker_exec.quantity = fill_qty;
+                    maker_exec.liquidity_indicator = types::LiquidityInd::MAKER;
+                    sendOuchMessage(maker_exec);
+
+                    // Send OUCH Executed to Taker (Incoming Firm)
+                    network::outbound::OrderExecuted taker_exec;
+                    taker_exec.order_id = internal_order_id;
+                    taker_exec.match_id = match_id;
+                    taker_exec.price = best_bid_price;
+                    taker_exec.quantity = fill_qty;
+                    taker_exec.liquidity_indicator = types::LiquidityInd::TAKER;
+                    sendOuchMessage(taker_exec);
+
+                    // Send ITCH Executed (Public Tape sees the resting order get hit)
+                    network::itch::OrderExecutedMessage itch_exec;
+                    itch_exec.order_reference_number = resting_order->order_id;
+                    itch_exec.executed_shares = fill_qty;
+                    itch_exec.match_id = match_id;
+                    sendItchMessage(itch_exec);
+
+                    if (resting_order->remaining_qty == 0){ // remove it from the book and update head
+                        orderbook::Order* dead_order = resting_order;
+                        resting_order = resting_order->next; 
+
+                        if (dead_order->prev) dead_order->prev->next = resting_order;
+                        else level.head = resting_order; // We were the head, note this will always be the case, but included just in case there are some edge cases
+                        
+                        if(resting_order) resting_order->prev = dead_order->prev;
+                        else level.tail = dead_order->prev;
+
+                        level.order_count--;
+
+                        book->order_pool.release(dead_order);
+                    }
+
+                }
+
+                // cleared price level
+                if (level.head == nullptr){
+                    book->bids.best_idx--;
+                    // max check instead of >=0 because unsigned integer so we check if underflowed to max
+                    while(book->bids.best_idx !=std::numeric_limits<uint32_t>::max() && book->bids.levels[book->bids.best_idx].head == nullptr){
+                        book->bids.best_idx--;
+                    }
+                }
+            }
 
         }
 
