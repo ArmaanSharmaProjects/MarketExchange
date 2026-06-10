@@ -212,8 +212,8 @@ namespace matching_engine {
             }
 
             // Add order to maps
-            order_map_.emplace(internal_order_id, new_order);            
-            client_order_map_.emplace(msg.client_order_id, internal_order_id);
+            order_map_.emplace(internal_order_id, OrderEntry{new_order, book});
+            client_order_map_.emplace(msg.client_order_id, OrderEntry{new_order, book});
 
             // Broadcast to the public
             network::itch::AddOrderMessage itch_add;
@@ -227,10 +227,211 @@ namespace matching_engine {
 
     void MatchingEngine::processCancelOrder(const network::inbound::CancelOrder& msg)
     {
+        auto client_it = client_order_map_.find(msg.client_order_id);
+        bool is_invalid = (client_it == client_order_map_.end());
+
+        orderbook::Order*     order = nullptr;
+        orderbook::OrderBook* book  = nullptr;
+        if (!is_invalid) {
+            order = client_it->second.first;
+            book  = client_it->second.second;
+            is_invalid = (order->firm_id != msg.firm_id);
+        }
+
+        if (UNLIKELY(is_invalid)) {
+            network::outbound::OrderRejected reject;
+            reject.client_order_id = msg.client_order_id;
+            reject.rejected_order_message_type = types::MsgType::CANCEL_ORDER;
+            sendOuchMessage(reject);
+            return;
+        }
+        orderbook::PriceLevelIndex& side_idx = (order->side == types::Side::BUY) ? book->bids : book->asks;
+        uint32_t p_idx = side_idx.priceToIndex(order->price);
+        orderbook::PriceLevel& level = side_idx.levels[p_idx];
+
+        if (order->prev) order->prev->next = order->next;
+        else             level.head = order->next;
+
+        if (order->next) order->next->prev = order->prev;
+        else             level.tail = order->prev;
+
+        level.order_count--;
+        level.total_qty -= order->remaining_qty;
+
+        if (level.head == nullptr && p_idx == side_idx.best_idx) {
+            if (order->side == types::Side::BUY) {
+                while (side_idx.best_idx > 0 && side_idx.levels[side_idx.best_idx].head == nullptr) {
+                    side_idx.best_idx--;
+                }
+                if (side_idx.levels[side_idx.best_idx].head == nullptr) {
+                    side_idx.best_idx = std::numeric_limits<uint32_t>::max();
+                }
+            } else {
+                side_idx.best_idx++;
+                while (side_idx.best_idx < orderbook::max_price_level && side_idx.levels[side_idx.best_idx].head == nullptr) {
+                    side_idx.best_idx++;
+                }
+            }
+        }
+
+        types::OrderId       cancelled_id   = order->order_id;
+        types::InstrumentId  instrument_id  = book->instrument_id;
+
+        client_order_map_.erase(client_it);
+        order_map_.erase(cancelled_id);
+        book->order_pool.release(order);
+
+        network::outbound::OrderCancelled cancelled;
+        cancelled.time_stamp      = 0;
+        cancelled.firm_id         = msg.firm_id;
+        cancelled.instrument_id   = instrument_id;
+        cancelled.order_id        = cancelled_id;
+        cancelled.client_order_id = msg.client_order_id;
+        cancelled.cancel_reason   = 0;
+        sendOuchMessage(cancelled);
+
+        network::itch::OrderDeleteMessage itch_delete;
+        itch_delete.order_reference_number = cancelled_id;
+        sendItchMessage(itch_delete);
     }
 
     void MatchingEngine::processEditOrder(const network::inbound::EditOrder& msg)
     {
+        auto client_it = client_order_map_.find(msg.original_client_order_id);
+        bool is_invalid = (client_it == client_order_map_.end());
+
+        orderbook::Order*     order = nullptr;
+        orderbook::OrderBook* book  = nullptr;
+        if (!is_invalid) {
+            order = client_it->second.first;
+            book  = client_it->second.second;
+            is_invalid = (order->firm_id != msg.firm_id);
+        }
+
+        if (!is_invalid) {
+            is_invalid = (msg.order_type == types::OrderType::INVALID ||
+                          msg.quantity <= 0 ||
+                          msg.time_in_force == types::TimeInForce::INVALID);
+        }
+
+        if (!is_invalid) {
+            if (order->side == types::Side::BUY) {
+                if (msg.price < book->bids.base_price ||
+                    book->bids.priceToIndex(msg.price) >= orderbook::max_price_level) {
+                    is_invalid = true;
+                }
+            } else {
+                if (msg.price < book->asks.base_price ||
+                    book->asks.priceToIndex(msg.price) >= orderbook::max_price_level) {
+                    is_invalid = true;
+                }
+            }
+        }
+
+        if (UNLIKELY(is_invalid)) {
+            network::outbound::OrderRejected reject;
+            reject.client_order_id = msg.original_client_order_id;
+            reject.rejected_order_message_type = types::MsgType::EDIT_ORDER;
+            sendOuchMessage(reject);
+            return;
+        }
+
+        types::OrderId      original_order_id = order->order_id;
+        types::InstrumentId instrument_id     = book->instrument_id;
+        types::Side         side              = order->side;
+        types::AloInst      alo_inst          = order->alo_inst;
+
+        orderbook::PriceLevelIndex& old_side_idx = (side == types::Side::BUY) ? book->bids : book->asks;
+        uint32_t old_p_idx = old_side_idx.priceToIndex(order->price);
+        orderbook::PriceLevel& old_level = old_side_idx.levels[old_p_idx];
+
+        if (order->prev) order->prev->next = order->next;
+        else             old_level.head = order->next;
+
+        if (order->next) order->next->prev = order->prev;
+        else             old_level.tail = order->prev;
+
+        old_level.order_count--;
+        old_level.total_qty -= order->remaining_qty;
+
+        if (old_level.head == nullptr && old_p_idx == old_side_idx.best_idx) {
+            if (side == types::Side::BUY) {
+                while (old_side_idx.best_idx > 0 && old_side_idx.levels[old_side_idx.best_idx].head == nullptr) {
+                    old_side_idx.best_idx--;
+                }
+                if (old_side_idx.levels[old_side_idx.best_idx].head == nullptr) {
+                    old_side_idx.best_idx = std::numeric_limits<uint32_t>::max();
+                }
+            } else {
+                old_side_idx.best_idx++;
+                while (old_side_idx.best_idx < orderbook::max_price_level && old_side_idx.levels[old_side_idx.best_idx].head == nullptr) {
+                    old_side_idx.best_idx++;
+                }
+            }
+        }
+
+        client_order_map_.erase(client_it);
+        order_map_.erase(original_order_id);
+
+        types::OrderId new_order_id = ++next_order_id_;
+
+        order->order_id        = new_order_id;
+        order->client_order_id = msg.new_client_order_id;
+        order->price           = msg.price;
+        order->quantity        = msg.quantity;
+        order->remaining_qty   = msg.quantity;
+        order->order_type      = msg.order_type;
+        order->time_in_force   = msg.time_in_force;
+        order->next            = nullptr;
+        order->prev            = nullptr;
+
+        orderbook::PriceLevelIndex& new_side_idx = (side == types::Side::BUY) ? book->bids : book->asks;
+        uint32_t new_p_idx = new_side_idx.priceToIndex(msg.price);
+        orderbook::PriceLevel& new_level = new_side_idx.levels[new_p_idx];
+
+        order->prev = new_level.tail;
+        order->next = nullptr;
+        if (new_level.tail != nullptr) {
+            new_level.tail->next = order;
+        } else {
+            new_level.head = order;
+        }
+        new_level.tail = order;
+
+        new_level.order_count++;
+        new_level.total_qty += msg.quantity;
+
+        if (side == types::Side::BUY && (new_p_idx > new_side_idx.best_idx || new_side_idx.best_idx == std::numeric_limits<uint32_t>::max())) {
+            new_side_idx.best_idx = new_p_idx;
+        } else if (side == types::Side::SELL && new_p_idx < new_side_idx.best_idx) {
+            new_side_idx.best_idx = new_p_idx;
+        }
+
+        order_map_.emplace(new_order_id, OrderEntry{order, book});
+        client_order_map_.emplace(msg.new_client_order_id, OrderEntry{order, book});
+
+        network::outbound::OrderReplaced replaced;
+        replaced.time_stamp               = 0;
+        replaced.firm_id                  = msg.firm_id;
+        replaced.instrument_id            = instrument_id;
+        replaced.original_order_id        = original_order_id;
+        replaced.new_order_id             = new_order_id;
+        replaced.original_client_order_id = msg.original_client_order_id;
+        replaced.new_client_order_id      = msg.new_client_order_id;
+        replaced.alo_inst                 = alo_inst;
+        replaced.side                     = side;
+        replaced.order_type               = msg.order_type;
+        replaced.price                    = msg.price;
+        replaced.quantity                 = msg.quantity;
+        replaced.time_in_force            = msg.time_in_force;
+        sendOuchMessage(replaced);
+
+        network::itch::OrderReplaceMessage itch_replace;
+        itch_replace.original_order_reference_number = original_order_id;
+        itch_replace.new_order_reference_number      = new_order_id;
+        itch_replace.shares                          = msg.quantity;
+        itch_replace.price                           = static_cast<network::itch::NetworkPrice>(msg.price);
+        sendItchMessage(itch_replace);
     }
 
 

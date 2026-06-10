@@ -61,8 +61,9 @@ private:
     types::OrderId next_order_id_{ 0 };
     types::MatchId next_match_id_{ 0 };
 
-    std::unordered_map<types::OrderId, orderbook::Order*> order_map_;
-    std::unordered_map<uint64_t, types::OrderId>          client_order_map_;
+    using OrderEntry = std::pair<orderbook::Order*, orderbook::OrderBook*>;
+    std::unordered_map<types::OrderId, OrderEntry> order_map_;
+    std::unordered_map<uint64_t, OrderEntry>       client_order_map_;
 
     // orderbook::Order* free_list_{ nullptr };
 
