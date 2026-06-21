@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <types/macros.h>
@@ -64,6 +65,18 @@ namespace types
     {
         char data[16];
     };
+
+    // Needed so ClientOrderId can be a key in std::unordered_map (std::equal_to).
+    inline bool operator==(const ClientOrderId &a, const ClientOrderId &b)
+    {
+        return std::memcmp(a.data, b.data, sizeof(a.data)) == 0;
+    }
+
+    inline bool operator!=(const ClientOrderId &a, const ClientOrderId &b)
+    {
+        return !(a == b);
+    }
+
     inline auto clientOrderIdToString(const ClientOrderId &client_order_id) -> std::string
     {
         return std::string(client_order_id.data, 16);
@@ -236,4 +249,23 @@ namespace types
         }
         return std::to_string(code);
     }
+}
+
+// Hash specialization so ClientOrderId can key a std::unordered_map.
+// The id is exactly 16 bytes; fold the two 64-bit halves (boost-style combine).
+namespace std
+{
+    template <>
+    struct hash<types::ClientOrderId>
+    {
+        std::size_t operator()(const types::ClientOrderId &id) const noexcept
+        {
+            std::uint64_t lo, hi;
+            std::memcpy(&lo, id.data,     sizeof(lo));
+            std::memcpy(&hi, id.data + 8, sizeof(hi));
+            std::uint64_t h = lo;
+            h ^= hi + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            return static_cast<std::size_t>(h);
+        }
+    };
 }

@@ -63,7 +63,7 @@ private:
 
     using OrderEntry = std::pair<orderbook::Order*, orderbook::OrderBook*>;
     std::unordered_map<types::OrderId, OrderEntry> order_map_;
-    std::unordered_map<uint64_t, OrderEntry>       client_order_map_;
+    std::unordered_map<types::ClientOrderId, OrderEntry>       client_order_map_;
 
     // orderbook::Order* free_list_{ nullptr };
 
