@@ -1,8 +1,9 @@
+#pragma once
 #include <cstdint>
 #include <array>
 #include <limits>
 
-namespace matching_engine {
+namespace orderbook {
     class PriceLevelBitSet{
         private:
             std::array<uint64_t, 64> blocks_{0};

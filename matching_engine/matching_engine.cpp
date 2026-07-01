@@ -54,8 +54,10 @@ namespace matching_engine {
 
         if (UNLIKELY(is_invalid)) {
             network::outbound::OrderRejected reject;
-            reject.client_order_id = msg.client_order_id;
+            reject.time_stamp                  = 0; // pending timestamping logic
             reject.rejected_order_message_type = types::MsgType::NEW_ORDER;
+            reject.client_order_id             = msg.client_order_id;
+            reject.reject_code                 = types::RejectCode_INVALID; // no reject-code taxonomy yet
             sendOuchMessage(reject);
             return;
         }
@@ -71,10 +73,13 @@ namespace matching_engine {
         accept.instrument_id   = msg.instrument_id;
         accept.order_id        = internal_order_id;
         accept.client_order_id = msg.client_order_id;
+        accept.alo_inst        = msg.alo_inst;
         accept.side            = msg.side;
+        accept.order_type      = msg.order_type;
         accept.price           = msg.price;
         accept.quantity        = msg.quantity;
-        
+        accept.time_in_force   = msg.time_in_force;
+
         sendOuchMessage(accept);
 
         // Matching begins below
@@ -101,8 +106,14 @@ namespace matching_engine {
 
                     // Send OUCH Executed to Maker (Resting Firm)
                     network::outbound::OrderExecuted maker_exec;
+                    maker_exec.time_stamp = 0; // pending timestamping logic
+                    maker_exec.firm_id = resting_order->firm_id;
+                    maker_exec.instrument_id = book->instrument_id;
                     maker_exec.order_id = resting_order->order_id;
+                    maker_exec.client_order_id = resting_order->client_order_id;
+                    maker_exec.cross_id = types::CrossId_INVALID; // not a cross
                     maker_exec.match_id = match_id;
+                    maker_exec.side = resting_order->side;
                     maker_exec.price = best_ask_price;
                     maker_exec.quantity = fill_qty;
                     maker_exec.liquidity_indicator = types::LiquidityInd::MAKER;
@@ -110,8 +121,14 @@ namespace matching_engine {
 
                     // Send OUCH Executed to Taker (Incoming Firm)
                     network::outbound::OrderExecuted taker_exec;
+                    taker_exec.time_stamp = 0; // pending timestamping logic
+                    taker_exec.firm_id = msg.firm_id;
+                    taker_exec.instrument_id = msg.instrument_id;
                     taker_exec.order_id = internal_order_id;
+                    taker_exec.client_order_id = msg.client_order_id;
+                    taker_exec.cross_id = types::CrossId_INVALID; // not a cross
                     taker_exec.match_id = match_id;
+                    taker_exec.side = msg.side;
                     taker_exec.price = best_ask_price;
                     taker_exec.quantity = fill_qty;
                     taker_exec.liquidity_indicator = types::LiquidityInd::TAKER;
@@ -149,15 +166,9 @@ namespace matching_engine {
                 }
 
                 // Update Book's Best Ask if the entire price level was wiped out
-                if (level.head == nullptr) 
+                if (level.head == nullptr)
                 {
-                    // Basic O(N) Array Walk until we implement BitMap with __builtin_clzll
-                    book->asks.best_idx++;
-                    while (book->asks.best_idx < orderbook::max_price_level && 
-                        book->asks.levels[book->asks.best_idx].head == nullptr) 
-                    {
-                        book->asks.best_idx++;
-                    }
+                    book->asks.onLevelEmptied(book->asks.best_idx);
                 }
             }
         }
@@ -185,8 +196,14 @@ namespace matching_engine {
 
                     // Send OUCH Executed to Maker (Resting Firm)
                     network::outbound::OrderExecuted maker_exec;
+                    maker_exec.time_stamp = 0; // pending timestamping logic
+                    maker_exec.firm_id = resting_order->firm_id;
+                    maker_exec.instrument_id = book->instrument_id;
                     maker_exec.order_id = resting_order->order_id;
+                    maker_exec.client_order_id = resting_order->client_order_id;
+                    maker_exec.cross_id = types::CrossId_INVALID; // not a cross
                     maker_exec.match_id = match_id;
+                    maker_exec.side = resting_order->side;
                     maker_exec.price = best_bid_price;
                     maker_exec.quantity = fill_qty;
                     maker_exec.liquidity_indicator = types::LiquidityInd::MAKER;
@@ -194,8 +211,14 @@ namespace matching_engine {
 
                     // Send OUCH Executed to Taker (Incoming Firm)
                     network::outbound::OrderExecuted taker_exec;
+                    taker_exec.time_stamp = 0; // pending timestamping logic
+                    taker_exec.firm_id = msg.firm_id;
+                    taker_exec.instrument_id = msg.instrument_id;
                     taker_exec.order_id = internal_order_id;
+                    taker_exec.client_order_id = msg.client_order_id;
+                    taker_exec.cross_id = types::CrossId_INVALID; // not a cross
                     taker_exec.match_id = match_id;
+                    taker_exec.side = msg.side;
                     taker_exec.price = best_bid_price;
                     taker_exec.quantity = fill_qty;
                     taker_exec.liquidity_indicator = types::LiquidityInd::TAKER;
@@ -210,11 +233,11 @@ namespace matching_engine {
 
                     if (resting_order->remaining_qty == 0){ // remove it from the book and update head
                         orderbook::Order* dead_order = resting_order;
-                        resting_order = resting_order->next; 
+                        resting_order = resting_order->next;
 
                         if (dead_order->prev) dead_order->prev->next = resting_order;
                         else level.head = resting_order; // We were the head, note this will always be the case, but included just in case there are some edge cases
-                        
+
                         if(resting_order) resting_order->prev = dead_order->prev;
                         else level.tail = dead_order->prev;
 
@@ -222,16 +245,17 @@ namespace matching_engine {
 
                         book->order_pool.release(dead_order);
                     }
+                    else
+                    {
+                        // If the resting order still has quantity, it means the incoming aggressive order hit 0. Break the inner loop.
+                        break;
+                    }
 
                 }
 
                 // cleared price level
                 if (level.head == nullptr){
-                    book->bids.best_idx--;
-                    // max check instead of >=0 because unsigned integer so we check if underflowed to max
-                    while(book->bids.best_idx !=std::numeric_limits<uint32_t>::max() && book->bids.levels[book->bids.best_idx].head == nullptr){
-                        book->bids.best_idx--;
-                    }
+                    book->bids.onLevelEmptied(book->bids.best_idx);
                 }
             }
 
@@ -254,6 +278,9 @@ namespace matching_engine {
             new_order->price = msg.price;
             new_order->quantity = msg.quantity;
             new_order->remaining_qty = remaining_qty;
+            new_order->alo_inst = msg.alo_inst;
+            new_order->time_in_force = msg.time_in_force;
+            new_order->order_type = msg.order_type;
             
             // Find exact array index and link it
             orderbook::PriceLevelIndex& side_index = (msg.side == types::Side::BUY) ? book->bids : book->asks;
@@ -267,18 +294,13 @@ namespace matching_engine {
                 level.tail->next = new_order;
             } else {
                 level.head = new_order; // First order at this price
+                // empty -> occupied: set the bit and update best in one shot
+                side_index.onLevelOccupied(p_idx);
             }
             level.tail = new_order;
-            
+
             level.order_count++;
             level.total_qty += remaining_qty;
-
-            // Update the Book's Best Price tracker
-            if (msg.side == types::Side::BUY && (p_idx > side_index.best_idx || side_index.best_idx == std::numeric_limits<uint32_t>::max())) {
-                side_index.best_idx = p_idx;
-            } else if (msg.side == types::Side::SELL && p_idx < side_index.best_idx) {
-                side_index.best_idx = p_idx;
-            }
 
             // Add order to maps
             order_map_.emplace(internal_order_id, OrderEntry{new_order, book});
@@ -309,8 +331,10 @@ namespace matching_engine {
 
         if (UNLIKELY(is_invalid)) {
             network::outbound::OrderRejected reject;
-            reject.client_order_id = msg.client_order_id;
+            reject.time_stamp                  = 0; // pending timestamping logic
             reject.rejected_order_message_type = types::MsgType::CANCEL_ORDER;
+            reject.client_order_id             = msg.client_order_id;
+            reject.reject_code                 = types::RejectCode_INVALID; // no reject-code taxonomy yet
             sendOuchMessage(reject);
             return;
         }
@@ -327,20 +351,8 @@ namespace matching_engine {
         level.order_count--;
         level.total_qty -= order->remaining_qty;
 
-        if (level.head == nullptr && p_idx == side_idx.best_idx) {
-            if (order->side == types::Side::BUY) {
-                while (side_idx.best_idx > 0 && side_idx.levels[side_idx.best_idx].head == nullptr) {
-                    side_idx.best_idx--;
-                }
-                if (side_idx.levels[side_idx.best_idx].head == nullptr) {
-                    side_idx.best_idx = std::numeric_limits<uint32_t>::max();
-                }
-            } else {
-                side_idx.best_idx++;
-                while (side_idx.best_idx < orderbook::max_price_level && side_idx.levels[side_idx.best_idx].head == nullptr) {
-                    side_idx.best_idx++;
-                }
-            }
+        if (level.head == nullptr) {
+            side_idx.onLevelEmptied(p_idx);
         }
 
         types::OrderId       cancelled_id   = order->order_id;
@@ -399,8 +411,10 @@ namespace matching_engine {
 
         if (UNLIKELY(is_invalid)) {
             network::outbound::OrderRejected reject;
-            reject.client_order_id = msg.original_client_order_id;
+            reject.time_stamp                  = 0; // pending timestamping logic
             reject.rejected_order_message_type = types::MsgType::EDIT_ORDER;
+            reject.client_order_id             = msg.original_client_order_id;
+            reject.reject_code                 = types::RejectCode_INVALID; // no reject-code taxonomy yet
             sendOuchMessage(reject);
             return;
         }
@@ -423,20 +437,8 @@ namespace matching_engine {
         old_level.order_count--;
         old_level.total_qty -= order->remaining_qty;
 
-        if (old_level.head == nullptr && old_p_idx == old_side_idx.best_idx) {
-            if (side == types::Side::BUY) {
-                while (old_side_idx.best_idx > 0 && old_side_idx.levels[old_side_idx.best_idx].head == nullptr) {
-                    old_side_idx.best_idx--;
-                }
-                if (old_side_idx.levels[old_side_idx.best_idx].head == nullptr) {
-                    old_side_idx.best_idx = std::numeric_limits<uint32_t>::max();
-                }
-            } else {
-                old_side_idx.best_idx++;
-                while (old_side_idx.best_idx < orderbook::max_price_level && old_side_idx.levels[old_side_idx.best_idx].head == nullptr) {
-                    old_side_idx.best_idx++;
-                }
-            }
+        if (old_level.head == nullptr) {
+            old_side_idx.onLevelEmptied(old_p_idx);
         }
 
         client_order_map_.erase(client_it);
@@ -464,17 +466,13 @@ namespace matching_engine {
             new_level.tail->next = order;
         } else {
             new_level.head = order;
+            // empty -> occupied: set the bit and update best in one shot
+            new_side_idx.onLevelOccupied(new_p_idx);
         }
         new_level.tail = order;
 
         new_level.order_count++;
         new_level.total_qty += msg.quantity;
-
-        if (side == types::Side::BUY && (new_p_idx > new_side_idx.best_idx || new_side_idx.best_idx == std::numeric_limits<uint32_t>::max())) {
-            new_side_idx.best_idx = new_p_idx;
-        } else if (side == types::Side::SELL && new_p_idx < new_side_idx.best_idx) {
-            new_side_idx.best_idx = new_p_idx;
-        }
 
         order_map_.emplace(new_order_id, OrderEntry{order, book});
         client_order_map_.emplace(msg.new_client_order_id, OrderEntry{order, book});
